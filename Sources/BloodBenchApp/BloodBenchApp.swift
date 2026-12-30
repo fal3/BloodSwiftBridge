@@ -7,7 +7,7 @@ import SwiftUI
 struct BloodBenchLauncher {
     static func main() {
         let args = CommandLine.arguments
-        if args.contains("--bench") || args.contains("--export-visuals") {
+        if args.contains("--bench") || args.contains("--export-visuals") || args.contains("--export-animations") {
             runCLI(args: args)
             return
         }
@@ -102,6 +102,30 @@ struct BloodBenchLauncher {
                 ))
             } catch {
                 fputs("Failed to export visuals: \(error)\n", stderr)
+                exit(1)
+            }
+        }
+
+        if let animDir = argValue(after: "--export-animations", in: args) {
+            let outURL = URL(fileURLWithPath: animDir)
+            do {
+                let anim = try MainActor.assumeIsolated {
+                    _ = NSApplication.shared
+                    return try AnimationExporter.exportAll(to: outURL, results: results, hostChip: chip)
+                }
+                print("Exported animations:")
+                print("  Fractal GIF:    \(anim.fractalGIF)")
+                print("  Fractal MP4:    \(anim.fractalMP4)")
+                print("  Benchmark GIF:  \(anim.benchmarkGIF)")
+                print("  Benchmark MP4:  \(anim.benchmarkMP4)")
+                print(String(
+                    format: "  Live Blood zoom frame times: avg %.2f ms (min %.2f ms, max %.2f ms)",
+                    anim.avgBloodFrameMs,
+                    anim.minBloodFrameMs,
+                    anim.maxBloodFrameMs
+                ))
+            } catch {
+                fputs("Failed to export animations: \(error)\n", stderr)
                 exit(1)
             }
         }

@@ -6,21 +6,21 @@
 
 ## Blood vs Swift (`-O`) on Apple Silicon
 
-[![Median timings across 9 interleaved trials on Apple M4 Max: Matrix Multiply 2.33 ms Blood vs 9.51 ms Swift (4.08x Blood), Prime Sieve 2.08 ms vs 3.66 ms (1.76x Blood), Mandelbrot and 32 MB FNV-1a slice hash tied at 1.00x, 5M tiny FFI calls 26.16 ms vs 3.85 ms (6.79x Swift).](docs/benchmarks.png)](BENCHMARKS.md)
+[![Animated release benchmark race on Apple M4 Max: Matrix Multiply 2.32 ms Blood vs 10.25 ms Swift (4.42x Blood), Prime Sieve 1.99 ms vs 3.74 ms (1.88x Blood), Mandelbrot and 32 MB FNV-1a slice hash tied (~1.0x), 5M tiny FFI calls 28.01 ms vs 4.02 ms (6.97x Swift).](docs/benchmark-race.gif)](BENCHMARKS.md)
 
 Both engines run identical algorithms compiled in Release mode (`blood build --emit staticlib` vs `swift build -c release`) with bit-for-bit verified output parity on every workload.
 
-- **Batch array/FP workloads win in Blood:** Dense `256×256` matrix multiplication ran **4.08× faster** (`2.33 ms` vs `9.51 ms`) and a 2M Sieve of Eratosthenes ran **1.76× faster** (`2.08 ms` vs `3.66 ms`).
-- **Compute-bound scalar/slice loops tie:** Mandelbrot escape counting (`17.15 ms` vs `17.21 ms`) and zero-copy 32 MB FNV-1a slice hashing (`34.40 ms` vs `34.53 ms`) matched within ~0.4%.
-- **Per-call FFI crossings cost ~5.2 ns each:** Calling `blood_add` 5,000,000 times took `26.16 ms` vs `3.85 ms` for `@inline(never)` Swift. Cross the boundary with slices or coarse-grained work units rather than inside an inner loop.
+- **Batch array/FP workloads win in Blood:** Dense `256×256` matrix multiplication ran **4.42× faster** (`2.32 ms` vs `10.25 ms`) and a 2M Sieve of Eratosthenes ran **1.88× faster** (`1.99 ms` vs `3.74 ms`).
+- **Compute-bound scalar/slice loops tie:** Mandelbrot escape counting (`17.41 ms` vs `17.67 ms`) and zero-copy 32 MB FNV-1a slice hashing (`34.45 ms` vs `34.66 ms`) matched within ~1.5%.
+- **Per-call FFI crossings cost ~5.6 ns each:** Calling `blood_add` 5,000,000 times took `28.01 ms` vs `4.02 ms` for `@inline(never)` Swift. Cross the boundary with slices or coarse-grained work units rather than inside an inner loop.
 
-[Inspect all 45 raw trial rows](benchmarks/data/results.csv) · [Read the full methodology and limits](BENCHMARKS.md)
+[Inspect all 45 raw trial rows](benchmarks/data/results.csv) · [Read the full methodology and limits](BENCHMARKS.md) · [Static chart PNG](docs/benchmarks.png)
 
-## Zero-copy Blood → SwiftUI pixel buffer
+## Zero-copy Blood → SwiftUI live Mandelbrot zoom
 
-![Seahorse Valley Mandelbrot frame rendered by blood_mandelbrot_render directly into a Swift-owned RGBA8 array over the C ABI with 100% bit-for-bit pixel parity.](docs/fractal.png)
+![Live 1x to 289x Mandelbrot zoom into Seahorse Valley rendered frame-by-frame by blood_mandelbrot_render directly into a Swift-owned RGBA8 array over the C ABI.](docs/fractal-zoom.gif)
 
-Swift allocates `[UInt8]` and passes `(ptr, len)` to `@export("blood_mandelbrot_render")` via `withUnsafeMutableBufferPointer`. Blood writes RGBA8 pixels directly into Swift's buffer without copying across the boundary, and SwiftUI displays the resulting `CGImage`.
+Swift allocates `[UInt8]` once and passes `(ptr, len)` to `@export("blood_mandelbrot_render")` via `withUnsafeMutableBufferPointer`. Blood writes every RGBA8 frame straight into Swift's memory with zero copies across the boundary (`8.1 ms` at wide view up to `130.7 ms` deep inside Seahorse Valley at `240` max iterations), and SwiftUI displays the resulting `CGImage`.
 
 ## Try it on your Mac
 
@@ -33,15 +33,15 @@ cd BloodSwiftBridge
 # Verify bit-for-bit parity between Blood and Swift (6 tests)
 swift test
 
-# Build Release and run the interactive SwiftUI benchmark + fractal app
+# Build Release and run the interactive SwiftUI benchmark + live fractal zoom app
 swift run -c release BloodBenchApp
 ```
 
-Or run the CLI benchmarks and regenerate the CSV and PNG charts on your own machine:
+Or run the CLI benchmarks and regenerate the CSV, PNG charts, and GIF/MP4 animations (animations require `ffmpeg`):
 
 ```sh
 swift build -c release
-./.build/release/BloodBenchApp --bench --runs 9 --csv benchmarks/data/results.csv --export-visuals docs
+./.build/release/BloodBenchApp --bench --runs 9 --csv benchmarks/data/results.csv --export-visuals docs --export-animations docs
 ```
 
 ## Use `BloodBridge` in a Swift Package

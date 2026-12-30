@@ -322,7 +322,12 @@ struct FractalPreset: Identifiable, Hashable {
 struct FractalView: View {
     @State private var useBlood = true
     @State private var preset = FractalPreset.all[0]
+    @State private var centerX: Double = FractalPreset.all[0].centerX
+    @State private var centerY: Double = FractalPreset.all[0].centerY
+    @State private var scaleVal: Double = FractalPreset.all[0].scale
     @State private var maxIter: Double = 192
+    @State private var isAutoZooming = false
+    @State private var zoomTask: Task<Void, Never>?
     @State private var image: CGImage?
     @State private var bloodMs: Double = 0
     @State private var swiftMs: Double = 0
@@ -332,13 +337,18 @@ struct FractalView: View {
     private let width = 760
     private let height = 480
 
+    private var zoomDisplay: String {
+        let factor = 2.5 / max(scaleVal, 1e-12)
+        return factor >= 100 ? String(format: "%.0f×", factor) : String(format: "%.1f×", factor)
+    }
+
     var body: some View {
         VStack(spacing: 16) {
             HStack {
                 VStack(alignment: .leading, spacing: 3) {
                     Text("Zero-Copy Blood → SwiftUI Pixel Buffer")
                         .font(.title2.bold())
-                    Text("`blood_mandelbrot_render` writes RGBA8 directly into Swift's `[UInt8]` memory over the C ABI.")
+                    Text("Click anywhere on the fractal to zoom 2×, or hit Auto-Zoom to watch Blood render live frames.")
                         .font(.callout)
                         .foregroundStyle(.secondary)
                 }
@@ -351,49 +361,84 @@ struct FractalView: View {
                 .frame(width: 240)
             }
 
-            HStack(spacing: 14) {
+            HStack(spacing: 10) {
                 ForEach(FractalPreset.all) { p in
                     Button(p.name) {
+                        stopAutoZoom()
                         preset = p
+                        centerX = p.centerX
+                        centerY = p.centerY
+                        scaleVal = p.scale
                         renderBothAndDisplay()
                     }
                     .buttonStyle(.bordered)
                     .tint(preset == p ? .red : .secondary)
                 }
+
+                Button {
+                    toggleAutoZoom()
+                } label: {
+                    Label(isAutoZooming ? "Stop Zoom" : "Auto-Zoom", systemImage: isAutoZooming ? "stop.fill" : "play.circle.fill")
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(isAutoZooming ? .orange : .red)
+
                 Spacer()
                 HStack(spacing: 8) {
                     Text("Max Iter: \(Int(maxIter))")
                         .font(.caption.monospacedDigit())
                         .frame(width: 90, alignment: .trailing)
                     Slider(value: $maxIter, in: 64...512, step: 32)
-                        .frame(width: 150)
+                        .frame(width: 140)
                         .onChange(of: maxIter) { _, _ in renderBothAndDisplay() }
                 }
             }
 
-            ZStack {
-                RoundedRectangle(cornerRadius: 12)
-                    .fill(Color.black.opacity(0.85))
-                if let cgImage = image {
-                    Image(decorative: cgImage, scale: 1.0)
-                        .resizable()
-                        .interpolation(.high)
-                        .aspectRatio(contentMode: .fit)
-                        .clipShape(RoundedRectangle(cornerRadius: 10))
-                        .padding(6)
-                } else {
-                    ProgressView()
+            GeometryReader { geo in
+                ZStack {
+                    RoundedRectangle(cornerRadius: 12)
+                        .fill(Color.black.opacity(0.85))
+                    if let cgImage = image {
+                        Image(decorative: cgImage, scale: 1.0)
+                            .resizable()
+                            .interpolation(.high)
+                            .aspectRatio(contentMode: .fit)
+                            .clipShape(RoundedRectangle(cornerRadius: 10))
+                            .padding(6)
+                            .contentShape(Rectangle())
+                            .onTapGesture { location in
+                                stopAutoZoom()
+                                let aspect = Double(width) / Double(height)
+                                let normX = (location.x / max(geo.size.width, 1)) - 0.5
+                                let normY = (location.y / max(geo.size.height, 1)) - 0.5
+                                centerX += normX * scaleVal * aspect
+                                centerY += normY * scaleVal
+                                scaleVal *= 0.45
+                                renderBothAndDisplay()
+                            }
+                    } else {
+                        ProgressView()
+                    }
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
 
-            HStack(spacing: 24) {
+            HStack(spacing: 16) {
                 metricPill(title: "Blood Frame", value: String(format: "%.2f ms", bloodMs), color: .red)
                 metricPill(title: "Swift Frame", value: String(format: "%.2f ms", swiftMs), color: .orange)
+                metricPill(title: "Zoom", value: zoomDisplay, color: .mint)
                 metricPill(title: "Resolution", value: "\(width)×\(height) RGBA8", color: .blue)
-                metricPill(title: "Total Escapes", value: "\(lastIterations)", color: .secondary)
+                metricPill(title: "Escapes", value: "\(lastIterations)", color: .secondary)
                 Spacer()
-                Button("Re-render & Compare") {
+                Button("Reset") {
+                    stopAutoZoom()
+                    centerX = preset.centerX
+                    centerY = preset.centerY
+                    scaleVal = preset.scale
+                    renderBothAndDisplay()
+                }
+                .buttonStyle(.bordered)
+                Button("Compare") {
                     renderBothAndDisplay()
                 }
                 .buttonStyle(.borderedProminent)
@@ -402,7 +447,42 @@ struct FractalView: View {
         }
         .padding(24)
         .onAppear { renderBothAndDisplay() }
+        .onDisappear { stopAutoZoom() }
         .onChange(of: useBlood) { _, _ in renderBothAndDisplay() }
+    }
+
+    private func toggleAutoZoom() {
+        if isAutoZooming {
+            stopAutoZoom()
+            return
+        }
+        isAutoZooming = true
+        centerX = -0.55
+        centerY = 0.0
+        scaleVal = 2.6
+        let targetX = -0.743643887037151
+        let targetY = 0.131825904205330
+
+        zoomTask = Task { @MainActor in
+            while !Task.isCancelled && isAutoZooming {
+                centerX += (targetX - centerX) * 0.18
+                centerY += (targetY - centerY) * 0.18
+                scaleVal *= 0.92
+                if scaleVal < 0.004 {
+                    centerX = -0.55
+                    centerY = 0.0
+                    scaleVal = 2.6
+                }
+                renderActiveOnly()
+                try? await Task.sleep(for: .milliseconds(16))
+            }
+        }
+    }
+
+    private func stopAutoZoom() {
+        isAutoZooming = false
+        zoomTask?.cancel()
+        zoomTask = nil
     }
 
     private func metricPill(title: String, value: String, color: Color) -> some View {
@@ -413,6 +493,33 @@ struct FractalView: View {
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
         .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 8))
+    }
+
+    private func renderActiveOnly() {
+        let clock = ContinuousClock()
+        let iters = UInt32(maxIter)
+        var buf = pixelBuffer
+        var total: UInt64 = 0
+        let elapsed = clock.measure {
+            if useBlood {
+                total = BloodEngine.renderMandelbrot(
+                    width: width, height: height, maxIter: iters,
+                    centerX: centerX, centerY: centerY, scale: scaleVal,
+                    into: &buf
+                )
+            } else {
+                total = SwiftReferenceEngine.renderMandelbrot(
+                    width: width, height: height, maxIter: iters,
+                    centerX: centerX, centerY: centerY, scale: scaleVal,
+                    into: &buf
+                )
+            }
+        }
+        let ms = Double(elapsed.components.seconds) * 1000.0 + Double(elapsed.components.attoseconds) / 1e15
+        if useBlood { bloodMs = ms } else { swiftMs = ms }
+        pixelBuffer = buf
+        lastIterations = total
+        image = makeCGImage(from: pixelBuffer, width: width, height: height)
     }
 
     private func renderBothAndDisplay() {
@@ -427,14 +534,14 @@ struct FractalView: View {
         let bElapsed = clock.measure {
             bTotal = BloodEngine.renderMandelbrot(
                 width: width, height: height, maxIter: iters,
-                centerX: preset.centerX, centerY: preset.centerY, scale: preset.scale,
+                centerX: centerX, centerY: centerY, scale: scaleVal,
                 into: &bBuf
             )
         }
         let sElapsed = clock.measure {
             sTotal = SwiftReferenceEngine.renderMandelbrot(
                 width: width, height: height, maxIter: iters,
-                centerX: preset.centerX, centerY: preset.centerY, scale: preset.scale,
+                centerX: centerX, centerY: centerY, scale: scaleVal,
                 into: &sBuf
             )
         }

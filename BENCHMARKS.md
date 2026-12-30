@@ -10,20 +10,22 @@ Each workload ran 1 warmup pair followed by 9 timed pairs. Trials alternated exe
 
 | Workload | Blood median (ms) | Blood range (ms) | Swift `-O` median (ms) | Swift `-O` range (ms) | Ratio | Verified output |
 | --- | ---: | ---: | ---: | ---: | --- | --- |
-| Prime Sieve (`2,000,000`) | **2.08** | 2.00–2.17 | 3.66 | 3.47–3.99 | **1.76× Blood** | `148933 primes` |
-| Matrix Multiply (`256×256`, `f64`) | **2.33** | 2.27–8.43 | 9.51 | 9.39–24.44 | **4.08× Blood** | `540705.339706` |
-| Mandelbrot Grid (`640×480`, 128 iter) | **17.15** | 17.03–17.23 | 17.21 | 17.06–17.36 | **1.00× tie** | `9172318 iters` |
-| FNV-1a Slice Hash (`32 MB`) | **34.40** | 34.08–34.79 | 34.53 | 34.17–34.91 | **1.00× tie** | `0x3767931734222325` |
-| FFI Call Overhead (`5,000,000` calls) | 26.16 | 25.49–26.90 | **3.85** | 3.79–3.96 | **6.79× Swift** | `17500000` |
+| Prime Sieve (`2,000,000`) | **1.99** | 1.96–2.37 | 3.74 | 3.59–3.86 | **1.88× Blood** | `148933 primes` |
+| Matrix Multiply (`256×256`, `f64`) | **2.32** | 2.25–2.66 | 10.25 | 9.58–11.48 | **4.42× Blood** | `540705.339706` |
+| Mandelbrot Grid (`640×480`, 128 iter) | **17.41** | 17.04–18.03 | 17.67 | 17.13–18.21 | **1.02× tie** | `9172318 iters` |
+| FNV-1a Slice Hash (`32 MB`) | **34.45** | 34.30–38.97 | 34.66 | 34.44–36.03 | **1.01× tie** | `0x3767931734222325` |
+| FFI Call Overhead (`5,000,000` calls) | 28.01 | 26.46–32.89 | **4.02** | 3.84–4.54 | **6.97× Swift** | `17500000` |
 
 Raw trial rows are stored in [`benchmarks/data/results.csv`](benchmarks/data/results.csv).
 
 ## What the measurements actually show (and limits)
 
-- **Why Blood won Matrix Multiply (4.08×) and Prime Sieve (1.76×):** Both workloads mutate indexed arrays (`Vec<f64>` / `Vec<u8>` vs Swift `Array<Double>` / `Array<UInt8>`) inside tight nested loops. Blood's zero-RC `buf<T>` representation avoids copy-on-write uniqueness checks on every write and lets LLVM vectorize the inner `i-k-j` FMA loop cleanly. Hand-tuned Swift using `UnsafeMutableBufferPointer` or `Accelerate`/BLAS (`vDSP`/`cblas_dgemm`) would narrow or erase this gap; these numbers compare idiomatic safe array code in both languages.
-- **Why Mandelbrot and FNV-1a tied (~1.00×):** Mandelbrot is dominated by register-only `f64` arithmetic and FNV-1a by serial data-dependent 64-bit multiplies over a read-only buffer, where both compilers emit nearly identical ARM64 instructions. Notably, passing a 32 MB Swift `[UInt8]` buffer to Blood via `withUnsafeBufferPointer` adds zero copy overhead.
-- **Why 5M tiny FFI calls were 6.79× slower in Blood:** Each `@export` call crosses the C ABI into Blood's staticlib entry wrapper (including trap-guard state) at roughly **~5.2 ns/call**, compared to ~0.77 ns for an `@inline(never)` Swift function in the same module. Treat the C ABI as a coarse-grained batch boundary, not a per-scalar hot loop.
-- **Zero-copy Mandelbrot frame (`docs/fractal.png`):** Rendering a `1040×460` Seahorse Valley RGBA8 buffer (`256` max iterations, `64,424,639` total escapes) directly into a Swift-owned `[UInt8]` took **132.39 ms** in Blood vs **136.87 ms** in Swift `-O` with 100% byte-for-byte identical pixels (`bloodBuf == swiftBuf`).
+- **Why Blood won Matrix Multiply (4.42×) and Prime Sieve (1.88×):** Both workloads mutate indexed arrays (`Vec<f64>` / `Vec<u8>` vs Swift `Array<Double>` / `Array<UInt8>`) inside tight nested loops. Blood's zero-RC `buf<T>` representation avoids copy-on-write uniqueness checks on every write and lets LLVM vectorize the inner `i-k-j` FMA loop cleanly. Hand-tuned Swift using `UnsafeMutableBufferPointer` or `Accelerate`/BLAS (`vDSP`/`cblas_dgemm`) would narrow or erase this gap; these numbers compare idiomatic safe array code in both languages.
+- **Why Mandelbrot and FNV-1a tied (~1.01×–1.02×):** Mandelbrot is dominated by register-only `f64` arithmetic and FNV-1a by serial data-dependent 64-bit multiplies over a read-only buffer, where both compilers emit nearly identical ARM64 instructions. Notably, passing a 32 MB Swift `[UInt8]` buffer to Blood via `withUnsafeBufferPointer` adds zero copy overhead.
+- **Why 5M tiny FFI calls were 6.97× slower in Blood:** Each `@export` call crosses the C ABI into Blood's staticlib entry wrapper (including trap-guard state) at roughly **~5.6 ns/call**, compared to ~0.80 ns for an `@inline(never)` Swift function in the same module. Treat the C ABI as a coarse-grained batch boundary, not a per-scalar hot loop.
+- **Zero-copy Mandelbrot animations & frame parity (`docs/fractal-zoom.gif`, `docs/fractal.png`):**
+  - The 120-frame `860×380` Seahorse Valley zoom (`1× → 289×`, `max_iter` scaling `96 → 240`) ran straight from `blood_mandelbrot_render` into Swift's `[UInt8]` buffer at **8.13 ms min / 65.61 ms avg / 130.74 ms max**.
+  - A `1040×460` Seahorse Valley frame (`256` max iterations, `64,424,639` total escapes) matched **100% byte-for-byte** (`bloodBuf == swiftBuf`) at `150.28 ms` Blood vs `143.46 ms` Swift `-O`.
 
 ## Host and toolchain
 
@@ -31,12 +33,12 @@ Raw trial rows are stored in [`benchmarks/data/results.csv`](benchmarks/data/res
 - **OS:** macOS 27.2.1 (Build `26B131`)
 - **Swift:** Apple Swift `6.4.4` (`swiftlang-6.4.4.3.6`, `clang-2100.5.3.3`), Xcode `27.3`
 - **Blood:** `blood 0.0.26 (#26b18274, store vintage #33f2e756)`
-- **Date:** December 29, 2026
+- **Date:** December 30, 2026
 
 ## Reproduce
 
 ```sh
 swift test
 swift build -c release
-./.build/release/BloodBenchApp --bench --runs 9 --csv benchmarks/data/results.csv --export-visuals docs
+./.build/release/BloodBenchApp --bench --runs 9 --csv benchmarks/data/results.csv --export-visuals docs --export-animations docs
 ```
