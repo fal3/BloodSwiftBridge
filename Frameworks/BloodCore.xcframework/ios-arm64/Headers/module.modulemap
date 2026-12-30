@@ -1,0 +1,4 @@
+module BloodCoreC {
+    header "blood_core.h"
+    export *
+}
